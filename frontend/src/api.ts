@@ -77,3 +77,11 @@ export const sendChat = (token: string, question: string) =>
 
 export const runPrediction = (token: string) => request<any>("/api/predictions/run", token, { method: "POST" });
 export const runOptimization = (token: string) => request<any>("/api/optimization/simulate", token, { method: "POST" });
+
+
+export const createResource = (token: string, payload: {
+  name: string; region: string; provider: "simulation" | "google_cloud_monitoring";
+  project_id?: string | null; provider_resource_id?: string | null;
+}) => request<{id: number; name: string; provider: string}>("/api/resources", token, {
+  method: "POST", body: JSON.stringify(payload)
+});

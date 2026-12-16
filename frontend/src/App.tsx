@@ -1,10 +1,10 @@
 import { CSSProperties, FormEvent, useCallback, useEffect, useMemo, useState } from "react";
-import { Activity, AlertTriangle, ArrowDownRight, ArrowUpRight, Bot, Boxes, Check, Cloud, Cpu, Gauge, LogOut, MemoryStick, MessageCircle, Network, Send, Server, Shield, Sparkles, Copy, RefreshCw, HardDrive } from "lucide-react";
+import { Activity, AlertTriangle, ArrowDownRight, ArrowUpRight, Bot, Boxes, Check, Cloud, Cpu, Gauge, LogOut, MemoryStick, MessageCircle, Network, Send, Server, Shield, Sparkles, Copy, RefreshCw, HardDrive, Plus } from "lucide-react";
 import { motion } from "framer-motion";
 import { getAlerts, getAnomalies, getDashboard, getOptimization, getPredictions, liveSocketUrl, runOptimization, runPrediction, sendChat, signIn } from "./api";
 import type { Dashboard } from "./api";
 import CloudScene from "./CloudScene";
-import { ForecastChart, NetworkChart, ResourceChart } from "./Charts";
+import { NetworkChart, ResourceChart } from "./Charts";
 
 type Page = "overview" | "monitoring" | "predictions" | "optimization" | "alerts" | "assistant";
 type Notice = {type: "error" | "success"; text: string};
@@ -184,7 +184,7 @@ export default function App() {
         {notice && <div className="notice error"><AlertTriangle size={15} />{notice.text}<button onClick={() => setNotice(null)}>Dismiss</button></div>}
         {loading && !dashboard ? <div className="loading-panel panel"><div className="loader" /><p>Connecting to your resource telemetry…</p></div> : <>
           {page === "overview" && <Overview dashboard={dashboard} alerts={alerts} cpu={cpu} memory={memory} disk={disk} network={network} health={health} highRisk={highRisk} anomalyCount={anomalyCount} />}
-          {page === "monitoring" && <Monitoring dashboard={dashboard} cpu={cpu} memory={memory} disk={disk} network={network} />}
+          {page === "monitoring" && <Monitoring dashboard={dashboard} cpu={cpu} memory={memory} disk={disk} network={network} token={token} onAdded={() => void load(true)} />}
           {page === "predictions" && <Predictions data={predictions} onRun={() => void saveForecastRun()} />}
           {page === "optimization" && <Optimization data={allocation} onSimulate={() => void saveOptimizationRun()} />}
           {page === "alerts" && <AlertsView items={alerts} anomalyCount={anomalyCount} />}
@@ -217,19 +217,53 @@ function Overview({dashboard, alerts, cpu, memory, disk, network, health, highRi
   </>;
 }
 
-function Monitoring({dashboard, cpu, memory, disk, network}: any) {
-  return <><PageHeading eyebrow="TELEMETRY STREAM" title="Resource monitoring" subtitle="Timestamped metrics collected from your account's configured simulation sources." />
+function Monitoring({dashboard, cpu, memory, disk, network, token, onAdded}: any) {
+  const [showForm, setShowForm] = useState(false);
+  const [provider, setProvider] = useState<"simulation" | "google_cloud_monitoring">("simulation");
+  const [name, setName] = useState("");
+  const [region, setRegion] = useState("local");
+  const [projectId, setProjectId] = useState("");
+  const [instanceId, setInstanceId] = useState("");
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+  async function submit(e: FormEvent) {
+    e.preventDefault(); setSaving(true); setError("");
+    try {
+      await createResource(token, {
+        name, region, provider,
+        project_id: provider === "google_cloud_monitoring" ? projectId : null,
+        provider_resource_id: provider === "google_cloud_monitoring" ? instanceId : null
+      });
+      setName(""); setProjectId(""); setInstanceId(""); setShowForm(false); onAdded();
+    } catch (err) { setError(err instanceof Error ? err.message : "Could not add resource"); }
+    finally { setSaving(false); }
+  }
+  const liveMode = dashboard?.mode === "google_cloud_monitoring";
+  return <><PageHeading eyebrow="TELEMETRY STREAM" title="Resource monitoring" subtitle="Timestamped metrics collected from your account's configured sources." />
+    <div className="monitoring-actions"><span className="caption">{liveMode ? "Google Cloud Monitoring is selected for live collection." : "Simulation metrics are synthetic and clearly labelled."}</span><button className="secondary-btn" onClick={() => setShowForm(v => !v)}><Plus size={14} />Add resource</button></div>
+    {showForm && <form className="panel resource-form" onSubmit={submit}>
+      <div className="resource-form-heading"><div><span className="eyebrow">RESOURCE INVENTORY</span><h2>Connect a resource</h2></div><span className="simulation-tag">{liveMode ? "LIVE COLLECTOR" : "SIMULATION"}</span></div>
+      <div className="resource-form-grid">
+        <label>Display name<input required minLength={2} maxLength={120} value={name} onChange={e => setName(e.target.value)} placeholder="payments-api" /></label>
+        <label>Region<input required maxLength={80} value={region} onChange={e => setRegion(e.target.value)} placeholder="us-central1" /></label>
+        {liveMode && <>
+          <label>Google Cloud project ID<input required value={projectId} onChange={e => setProjectId(e.target.value)} placeholder="my-project" /></label>
+          <label>Compute Engine instance ID<input required value={instanceId} onChange={e => setInstanceId(e.target.value)} placeholder="numeric instance ID" /></label>
+        </>}
+      </div>
+      {error && <div className="notice error">{error}</div>}
+      <div className="resource-form-footer"><small>{liveMode ? "Read-only metrics. Enable Monitoring API and Ops Agent for full memory/disk coverage." : "This resource will use the labelled local simulation collector."}</small><button className="primary-btn" disabled={saving}>{saving ? "Adding…" : "Add to inventory"}</button></div>
+    </form>}
     <div className="stats-grid four"><StatCard title="CPU" value={format(cpu)} icon={Cpu} tone="cyan" note="Latest fleet average" /><StatCard title="Memory" value={format(memory)} icon={MemoryStick} tone="violet" note="Latest fleet average" /><StatCard title="Disk" value={format(disk)} icon={HardDrive} tone="orange" note="Latest fleet average" /><StatCard title="Network" value={format(network, " Mbps")} icon={Network} tone="blue" note="Latest fleet average" /></div>
     <div className="dashboard-grid"><div className="wide"><ResourceChart data={dashboard?.timeline || []} title="CPU, memory and disk history" /></div><div className="narrow"><NetworkChart data={dashboard?.timeline || []} /></div></div>
     <div className="section-title"><div><span className="eyebrow">COMPUTE INVENTORY</span><h2>Resource comparison</h2></div></div><ResourceTable resources={dashboard?.resources || []} />
   </>;
 }
-
 function Predictions({data, onRun}: {data: any; onRun: () => void}) {
   return <><PageHeading eyebrow="PREDICTIVE OPERATIONS" title="AI predictions" subtitle="Forecasts use your stored time series; risk scores remain explainable heuristics until labelled incident data exists." />
     <div className="notice info"><Sparkles size={16} /><span>Risk scores are not calibrated failure probabilities. Forecast intervals are residual-based and depend on available history.</span></div>
     <div className="section-title"><div><span className="eyebrow">DEMAND OUTLOOK</span><h2>Six-step forecasts</h2></div><button className="secondary-btn" onClick={onRun}>Run &amp; save forecast</button></div>
-    <div className="prediction-grid">{(data?.items || []).map((item: any) => <section className="panel prediction-card" key={item.resource_id}><div className="panel-heading"><div><span className="eyebrow">RESOURCE FORECAST</span><h2>{item.resource_name}</h2></div><span className="resource-dot" /></div><div className="forecast-list">{Object.entries(item.metrics || {}).map(([key, f]: [string, any]) => <div className="forecast-row" key={key}><span>{key.replace("_", " ")}</span><b>{f.values?.length ? format(f.values[f.values.length - 1], key === "network_mbps" ? " Mbps" : "%") : "—"}</b><small>{f.method} · MAE {f.mae == null ? "n/a" : f.mae}</small></div>)}</div><div className="forecast-graphs">{Object.entries(item.metrics || {}).map(([key, forecast]: [string, any]) => <ForecastChart key={key} forecast={forecast} label={key.replace("_", " ")} />)}</div></section>)}</div>
+    <div className="prediction-grid">{(data?.items || []).map((item: any) => <section className="panel prediction-card" key={item.resource_id}><div className="panel-heading"><div><span className="eyebrow">RESOURCE FORECAST</span><h2>{item.resource_name}</h2></div><span className="resource-dot" /></div><div className="forecast-list">{Object.entries(item.metrics || {}).map(([key, f]: [string, any]) => <div className="forecast-row" key={key}><span>{key.replace("_", " ")}</span><b>{f.values?.length ? format(f.values[f.values.length - 1], key === "network_mbps" ? " Mbps" : "%") : "—"}</b><small>{f.method} · MAE {f.mae == null ? "n/a" : f.mae}</small></div>)}</div></section>)}</div>
     <div className="section-title"><div><span className="eyebrow">FAILURE RISK</span><h2>Resource risk assessments</h2></div></div>
     <div className="risk-grid">{(data?.failure_risks || []).map((risk: any) => <div className="panel risk-card" key={risk.resource_id}><div className="risk-ring" style={{"--score": `${risk.risk_score * 3.6}deg`} as CSSProperties}><span>{risk.risk_score}<small>/100</small></span></div><div><h3>{risk.resource_name}</h3><span className={`risk-band ${risk.risk_band}`}>{risk.risk_band} · heuristic</span><p>{risk.contributors?.length ? risk.contributors.map((x: any) => `${x.metric} +${x.contribution}`).join(" · ") : "No elevated utilization contributors."}</p></div></div>)}</div>
   </>;
@@ -243,8 +277,8 @@ function Optimization({data, onSimulate}: {data: any; onSimulate: () => void}) {
       {key:"reactive", title:"Reactive", desc:"Scale when observed CPU crosses a threshold.", icon:Activity},
       {key:"ai", title:"Forecast + risk aware", desc:"Use demand outlook and risk headroom.", icon:Sparkles}
     ].map(strategy => {const Icon = strategy.icon; return <div className={`panel strategy-card ${strategy.key === "ai" ? "featured" : ""}`} key={strategy.key}><div className="strategy-icon"><Icon size={18} /></div><span className="eyebrow">ALLOCATION STRATEGY</span><h2>{strategy.title}</h2><p>{strategy.desc}</p><span className="strategy-tag">{strategy.key === "ai" ? "PROPOSED POLICY" : "BASELINE"}</span></div>;})}</div>
-    <div className="section-title"><div><span className="eyebrow">BEFORE / AFTER</span><h2>Allocation simulation</h2></div><span className="caption">Replica-weighted distribution · no requests routed</span></div>
-    <div className="panel table-panel"><div className="table-scroll"><table><thead><tr><th>Resource</th><th>CPU peak forecast</th><th>Risk score</th><th>Current</th><th>Reactive</th><th>AI simulated</th><th>Projected CPU / replica</th><th>Decision</th></tr></thead><tbody>{(data?.items || []).map((x: any) => <tr key={x.resource_id}><td><b>{x.resource_name}</b><small>Demand forecast</small></td><td>{x.forecast_cpu_peak.toFixed(1)}%</td><td><span className={x.risk_score >= 65 ? "risk-band high" : "risk-band low"}>{x.risk_score}/100</span></td><td>{x.static.replicas} replicas</td><td>{x.reactive.replicas} replicas</td><td className="highlight-cell">{x.ai.replicas} replicas</td><td>{x.load_balancing?.projected_cpu_per_replica_pct ?? "—"}%</td><td><span className="simulation-tag">SIMULATED</span></td></tr>)}</tbody></table></div></div>
+    <div className="section-title"><div><span className="eyebrow">BEFORE / AFTER</span><h2>Allocation simulation</h2></div></div>
+    <div className="panel table-panel"><div className="table-scroll"><table><thead><tr><th>Resource</th><th>CPU peak forecast</th><th>Risk score</th><th>Current</th><th>Reactive</th><th>AI simulated</th><th>Decision</th></tr></thead><tbody>{(data?.items || []).map((x: any) => <tr key={x.resource_id}><td><b>{x.resource_name}</b><small>Demand forecast</small></td><td>{x.forecast_cpu_peak.toFixed(1)}%</td><td><span className={x.risk_score >= 65 ? "risk-band high" : "risk-band low"}>{x.risk_score}/100</span></td><td>{x.static.replicas} replicas</td><td>{x.reactive.replicas} replicas</td><td className="highlight-cell">{x.ai.replicas} replicas</td><td><span className="simulation-tag">SIMULATED</span></td></tr>)}</tbody></table></div></div>
   </>;
 }
 

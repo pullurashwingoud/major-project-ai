@@ -1,17 +1,20 @@
 import asyncio
+import json
+import logging
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from typing import Literal
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, model_validator
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
 from .analytics import (
-    METRICS, anomalies, build_dashboard, collect_metrics, ensure_resources,
+    METRICS, anomalies, build_dashboard, collect_metrics, collect_google_metrics, ensure_resources,
     forecasts, latest_metric, metric_dict, optimization, resource_rows,
     risk_assessments, series_for, sync_alerts,
 )
@@ -20,6 +23,7 @@ from .db import Base, SessionLocal, engine, get_db
 from .models import ChatMessage, OptimizationRun, PredictionRun, Resource, User
 from .security import create_access_token, hash_password, token_user_id, verify_password
 
+logger = logging.getLogger("cloudmate")
 oauth2 = OAuth2PasswordBearer(tokenUrl="/api/auth/login")
 
 
@@ -38,10 +42,19 @@ class RegisterBody(BaseModel):
 
 class ResourceBody(BaseModel):
     name: str = Field(min_length=2, max_length=120)
+    provider: Literal["simulation", "google_cloud_monitoring"] = "simulation"
     region: str = Field(default="local", max_length=80)
+    project_id: str | None = Field(default=None, max_length=160)
+    provider_resource_id: str | None = Field(default=None, max_length=160)
     cpu_cores: int = Field(default=2, ge=1, le=256)
     memory_gb: float = Field(default=4, gt=0, le=4096)
     disk_gb: float = Field(default=50, gt=0, le=100000)
+
+    @model_validator(mode="after")
+    def validate_provider_config(self):
+        if self.provider == "google_cloud_monitoring" and not (self.project_id and self.provider_resource_id):
+            raise ValueError("Google Cloud Monitoring resources require project_id and provider_resource_id (GCE instance ID)")
+        return self
 
 
 class ChatBody(BaseModel):
@@ -75,9 +88,13 @@ async def simulation_loop():
         db = SessionLocal()
         try:
             ids = list(db.scalars(select(User.id)))
-            for owner_id in ids:
-                collect_metrics(db, owner_id)
+            if settings.simulation_mode:
+                for owner_id in ids:
+                    collect_metrics(db, owner_id)
+            else:
+                collect_google_metrics(db)
         except Exception:
+            logger.exception("Metric collection cycle failed")
             db.rollback()
         finally:
             db.close()
@@ -135,11 +152,13 @@ def get_resources(db: Session = Depends(get_db), user: User = Depends(current_us
 
 @app.post("/api/resources", status_code=201)
 def add_resource(body: ResourceBody, db: Session = Depends(get_db), user: User = Depends(current_user)):
-    resource = Resource(owner_id=user.id, name=body.name, region=body.region, cpu_cores=body.cpu_cores, memory_gb=body.memory_gb, disk_gb=body.disk_gb, provider="simulation")
+    if body.provider == "google_cloud_monitoring" and settings.simulation_mode:
+        raise HTTPException(status_code=409, detail="Set SIMULATION_MODE=false before registering a live Google Cloud resource")
+    resource = Resource(owner_id=user.id, name=body.name, region=body.region, project_id=body.project_id, provider_resource_id=body.provider_resource_id, cpu_cores=body.cpu_cores, memory_gb=body.memory_gb, disk_gb=body.disk_gb, provider=body.provider)
     db.add(resource)
     db.commit()
     db.refresh(resource)
-    return {"id": resource.id, "name": resource.name, "provider": resource.provider, "region": resource.region, "replicas": resource.replicas}
+    return {"id": resource.id, "name": resource.name, "provider": resource.provider, "region": resource.region, "project_id": resource.project_id, "provider_resource_id": resource.provider_resource_id, "replicas": resource.replicas}
 
 
 @app.get("/api/resources/{resource_id}/metrics")

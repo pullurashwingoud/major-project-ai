@@ -1,2 +1,2 @@
 undefined
-.notice.success{border:1px solid #285244;background:#10251f;color:#9fe2c5}
+.forecast-graphs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:12px}.forecast-graph{height:135px;padding:8px;border:1px solid #1b2c40;border-radius:10px;background:#0b1522}.forecast-graph-title{display:flex;justify-content:space-between;gap:4px;margin-bottom:5px;color:#a5b6ca;font-size:9px;text-transform:capitalize}.forecast-graph-title span{color:#788ca4;font:8px "DM Mono",monospace}.forecast-graph .recharts-wrapper{font-size:8px}@media(max-width:760px){.forecast-graphs{grid-template-columns:1fr}}

@@ -8,6 +8,7 @@ from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 from sklearn.ensemble import IsolationForest
 
+from .config import settings
 from .models import Alert, Metric, Resource, utcnow
 
 METRICS = ("cpu_percent", "memory_percent", "disk_percent", "network_mbps")
@@ -17,6 +18,8 @@ def ensure_resources(db: Session, owner_id: int) -> list[Resource]:
     resources = list(db.scalars(select(Resource).where(Resource.owner_id == owner_id).order_by(Resource.id)))
     if resources:
         return resources
+    if not settings.simulation_mode:
+        return []
     resources = [
         Resource(owner_id=owner_id, name="api-gateway", provider="simulation", region="us-central1", cpu_cores=4, memory_gb=8, disk_gb=80),
         Resource(owner_id=owner_id, name="worker-pool", provider="simulation", region="us-central1", cpu_cores=8, memory_gb=16, disk_gb=160),
@@ -34,6 +37,8 @@ def collect_metrics(db: Session, owner_id: int) -> None:
     now = datetime.now(timezone.utc)
     rng = random.Random(int(now.timestamp() // 5) + owner_id)
     for index, resource in enumerate(resources):
+        if resource.provider != "simulation":
+            continue
         phase = now.timestamp() / 55 + index * 1.7
         cpu = 43 + 20 * math.sin(phase) + rng.uniform(-5, 5)
         memory = 54 + 10 * math.sin(phase * 0.42 + index) + rng.uniform(-3, 3)
@@ -76,23 +81,31 @@ def metric_dict(metric: Metric) -> dict:
 
 def build_dashboard(db: Session, owner_id: int) -> dict:
     resources = ensure_resources(db, owner_id)
-    if not any(latest_metric(db, r.id) for r in resources):
+    if settings.simulation_mode and resources and not any(latest_metric(db, r.id) for r in resources):
         collect_metrics(db, owner_id)
     resources = resource_rows(db, owner_id)
     latest = [(r, latest_metric(db, r.id)) for r in resources]
-    latest = [(r, m) for r, m in latest if m is not None]
-    series = series_for(db, latest[0][0].id, 48) if latest else []
-    averages = {key: (sum(getattr(m, key) for _, m in latest) / len(latest) if latest else 0.0) for key in METRICS}
+    sampled = [(r, m) for r, m in latest if m is not None]
+    first_sampled = next((r for r, m in latest if m is not None), None)
+    series = series_for(db, first_sampled.id, 48) if first_sampled else []
+    averages = {}
+    coverage = {}
+    for key in METRICS:
+        values = [getattr(m, key) for _, m in sampled if getattr(m, key) is not None]
+        averages[key] = round(sum(values) / len(values), 2) if values else None
+        coverage[key] = len(values)
     return {
-        "mode": "simulation" if any(m.source == "simulation" for _, m in latest) else "cloud",
+        "mode": "simulation" if settings.simulation_mode else "google_cloud_monitoring",
         "generated_at": utcnow().isoformat(),
         "total_resources": len(resources),
         "active_instances": sum(r.replicas for r in resources),
         "metrics": averages,
+        "metric_coverage": coverage,
         "timeline": [metric_dict(m) for m in series],
         "resources": [
             {
                 "id": r.id, "name": r.name, "provider": r.provider, "region": r.region,
+                "project_id": r.project_id, "provider_resource_id": r.provider_resource_id,
                 "cpu_cores": r.cpu_cores, "memory_gb": r.memory_gb, "disk_gb": r.disk_gb,
                 "replicas": r.replicas, "metrics": metric_dict(m) if m else None,
             }
@@ -146,7 +159,12 @@ def forecasts(db: Session, owner_id: int) -> list[dict]:
         rows = series_for(db, resource.id)
         metrics = {}
         for key in METRICS:
-            metrics[key] = forecast_series([getattr(m, key) for m in rows])
+            result = forecast_series([getattr(m, key) for m in rows])
+            result["history"] = [
+                {"timestamp": m.timestamp.isoformat(), "value": getattr(m, key)}
+                for m in rows if getattr(m, key) is not None
+            ]
+            metrics[key] = result
         output.append({"resource_id": resource.id, "resource_name": resource.name, "metrics": metrics})
     return output
 
@@ -157,11 +175,13 @@ def risk_assessments(db: Session, owner_id: int) -> list[dict]:
         sample = latest_metric(db, resource.id)
         if not sample:
             continue
-        contributors = {
-            "cpu": max(0, (sample.cpu_percent - 65) / 35 * 42),
-            "memory": max(0, (sample.memory_percent - 72) / 28 * 35),
-            "disk": max(0, (sample.disk_percent - 78) / 22 * 23),
-        }
+        contributors = {}
+        if sample.cpu_percent is not None:
+            contributors["cpu"] = max(0, (sample.cpu_percent - 65) / 35 * 42)
+        if sample.memory_percent is not None:
+            contributors["memory"] = max(0, (sample.memory_percent - 72) / 28 * 35)
+        if sample.disk_percent is not None:
+            contributors["disk"] = max(0, (sample.disk_percent - 78) / 22 * 23)
         score = int(min(100, round(sum(contributors.values()))))
         results.append({
             "resource_id": resource.id, "resource_name": resource.name,
@@ -178,9 +198,11 @@ def anomalies(db: Session, owner_id: int) -> list[dict]:
         rows = series_for(db, resource.id, 120)
         if len(rows) < 8:
             continue
-        matrix = np.array([[getattr(m, k) for k in METRICS] for m in rows], dtype=float)
-        if not np.isfinite(matrix).all():
-            matrix = np.nan_to_num(matrix, nan=0.0, posinf=0.0, neginf=0.0)
+        matrix = np.array([[getattr(m, k) if getattr(m, k) is not None else np.nan for k in METRICS] for m in rows], dtype=float)
+        for column in range(matrix.shape[1]):
+            valid = matrix[:, column][np.isfinite(matrix[:, column])]
+            fill = float(np.median(valid)) if len(valid) else 0.0
+            matrix[~np.isfinite(matrix[:, column]), column] = fill
         if len(rows) >= 20:
             flags = IsolationForest(contamination=0.08, random_state=17).fit_predict(matrix)
             flagged = np.where(flags == -1)[0]
@@ -207,13 +229,14 @@ def optimization(db: Session, owner_id: int) -> dict:
         if not sample:
             continue
         history = series_for(db, resource.id, 60)
-        future = forecast_series([m.cpu_percent for m in history])["values"]
-        demand = max(future or [sample.cpu_percent])
+        current_cpu = sample.cpu_percent if sample.cpu_percent is not None else 0.0
+        future = forecast_series([m.cpu_percent for m in history if m.cpu_percent is not None])["values"]
+        demand = max(future or [current_cpu])
         risk = risks.get(resource.id, {}).get("risk_score", 0)
-        ai_replicas = max(1, min(resource.replicas * 3, math.ceil(resource.replicas * max(demand, sample.cpu_percent) / 65)))
+        ai_replicas = max(1, min(resource.replicas * 3, math.ceil(resource.replicas * max(demand, current_cpu) / 65)))
         if risk >= 65:
             ai_replicas = min(resource.replicas * 3, ai_replicas + 1)
-        reactive = max(1, min(resource.replicas * 3, resource.replicas + (1 if sample.cpu_percent >= 80 else 0)))
+        reactive = max(1, min(resource.replicas * 3, resource.replicas + (1 if current_cpu >= 80 else 0)))
         items.append({
             "resource_id": resource.id, "resource_name": resource.name,
             "current_replicas": resource.replicas, "forecast_cpu_peak": round(demand, 1),
@@ -221,12 +244,19 @@ def optimization(db: Session, owner_id: int) -> dict:
             "static": {"replicas": resource.replicas, "reason": "Keep current allocation."},
             "reactive": {"replicas": reactive, "reason": "Scale one step when observed CPU reaches 80%."},
             "ai": {"replicas": ai_replicas, "reason": "Use forecast demand with a 65% target and add headroom for elevated heuristic risk."},
+            "load_balancing": {
+                "policy": "replica_weighted_distribution_simulation",
+                "target_share_pct": round(ai_replicas / max(1, sum(max(1, r.replicas) for r in ensure_resources(db, owner_id))) * 100, 1),
+                "projected_cpu_per_replica_pct": round(min(100, demand * resource.replicas / ai_replicas), 1),
+                "note": "Distribution is simulated; no requests are routed.",
+            },
             "action": "simulation_only",
         })
     return {
         "mode": "simulation_only",
         "disclaimer": "These are simulated recommendations. No cloud resources are changed.",
         "strategies": ["static", "reactive", "forecast_risk_aware"],
+        "load_balancing": {"policy": "replica_weighted_distribution_simulation", "requests_routed": False},
         "items": items,
     }
 

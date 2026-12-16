@@ -71,7 +71,7 @@ The project includes backend unit/API tests and frontend type/build checks. CI r
 
 ## Google Cloud path
 
-The containerized API can later run on Cloud Run with Cloud SQL for PostgreSQL. Cloud Monitoring and Cloud Logging collectors should be added behind a provider adapter after IAM, metric semantics, tenancy, and retention are designed. Cloud Storage is only needed if exported datasets or reports require object storage. No paid Google Cloud services are provisioned by this repository.
+The containerized API can later run on Cloud Run with Cloud SQL for PostgreSQL. An optional read-only Google Cloud Monitoring collector is included for existing Compute Engine instances. It requires Application Default Credentials, Monitoring Viewer access, the Google Cloud Monitoring API, and the Ops Agent for memory/disk metrics. See docs/google-cloud.md. Cloud Logging can be added as a structured log sink; Cloud Storage is only needed if exported datasets or reports require durable objects. No cloud resources are provisioned by this repository.
 
 ## Safety and production work
 

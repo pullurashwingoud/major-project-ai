@@ -1,0 +1,2 @@
+-r requirements.txt
+google-cloud-monitoring>=2.23,<3

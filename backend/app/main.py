@@ -2,6 +2,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Literal
@@ -17,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from .analytics import (
     METRICS, anomalies, build_dashboard, collect_metrics, ensure_resources,
-    forecasts, latest_metric, metric_dict, optimization, resource_rows,
+    forecasts, latest_metric, metric_dict, optimization, prune_old_metrics, resource_rows,
     risk_assessments, series_for, sync_alerts,
 )
 from .config import settings
@@ -87,6 +88,7 @@ app.add_middleware(
 
 
 async def simulation_loop():
+    last_cleanup = time.monotonic()
     while True:
         db = SessionLocal()
         try:
@@ -96,13 +98,16 @@ async def simulation_loop():
                     collect_metrics(db, owner_id)
             else:
                 collect_google_metrics(db)
+            if time.monotonic() - last_cleanup >= 3600:
+                prune_old_metrics(db)
+                last_cleanup = time.monotonic()
         except Exception:
-            logger.exception("Metric collection cycle failed")
+            logger.exception("Metric collection or retention cycle failed")
             db.rollback()
         finally:
             db.close()
-        await asyncio.sleep(max(2, settings.simulation_interval_seconds))
-
+        minimum_delay = 2 if settings.simulation_mode else 60
+        await asyncio.sleep(max(minimum_delay, settings.simulation_interval_seconds))
 
 def ensure_initial_data(db: Session, user: User):
     resources = ensure_resources(db, user.id)

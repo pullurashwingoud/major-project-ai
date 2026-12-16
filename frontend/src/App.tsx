@@ -1,10 +1,23 @@
-import { CSSProperties, FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { CSSProperties, FormEvent, ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
 import { Activity, AlertTriangle, ArrowDownRight, ArrowUpRight, Bot, Boxes, Check, Cloud, Cpu, Gauge, LogOut, MemoryStick, MessageCircle, Network, Send, Server, Shield, Sparkles, Copy, RefreshCw, HardDrive, Plus } from "lucide-react";
-import { motion } from "framer-motion";
+import { motion, useReducedMotion } from "framer-motion";
 import { getAlerts, getAnomalies, getDashboard, getOptimization, getPredictions, liveSocketUrl, runOptimization, runPrediction, streamChat, getChatHistory, signIn, createResource } from "./api";
 import type { Dashboard } from "./api";
-import CloudScene from "./CloudScene";
-import { NetworkChart, ResourceChart } from "./Charts";
+const CloudScene = lazy(() => import("./CloudScene"));
+const ResourceChart = lazy(() => import("./Charts").then(module => ({default: module.ResourceChart})));
+const NetworkChart = lazy(() => import("./Charts").then(module => ({default: module.NetworkChart})));
+const ForecastChart = lazy(() => import("./Charts").then(module => ({default: module.ForecastChart})));
+
+function CloudVisual() {
+  const reduced = useReducedMotion();
+  const supported = typeof window !== "undefined" && "WebGLRenderingContext" in window;
+  if (reduced || !supported) return <div className="cloud-fallback" aria-hidden="true"><span /><span /><span /></div>;
+  return <Suspense fallback={<div className="cloud-fallback" aria-hidden="true"><span /><span /><span /></div>}><CloudVisual /></Suspense>;
+}
+
+function ChartBoundary({children}: {children: ReactNode}) {
+  return <Suspense fallback={<div className="panel chart-loading">Loading visualization…</div>}>{children}</Suspense>;
+}
 
 type Page = "overview" | "monitoring" | "predictions" | "optimization" | "alerts" | "assistant";
 type Notice = {type: "error" | "success"; text: string};
@@ -35,7 +48,7 @@ function AuthScreen({onAuth}: {onAuth: (token: string, email: string) => void}) 
     finally { setBusy(false); }
   }
   return <main className="auth-screen">
-    <div className="auth-art"><CloudScene /><div className="auth-brand"><div className="brand-mark"><Cloud size={22} /></div><span>CloudMate <b>AI</b></span></div><div className="auth-copy"><span className="eyebrow">INTELLIGENCE FOR CLOUD OPERATIONS</span><h1>See the signal.<br /><em>Shape the cloud.</em></h1><p>Monitor your infrastructure, understand its patterns, and explore safer allocation decisions.</p></div><div className="auth-foot">Simulation mode · No infrastructure changes are applied</div></div>
+    <div className="auth-art"><CloudVisual /><div className="auth-brand"><div className="brand-mark"><Cloud size={22} /></div><span>CloudMate <b>AI</b></span></div><div className="auth-copy"><span className="eyebrow">INTELLIGENCE FOR CLOUD OPERATIONS</span><h1>See the signal.<br /><em>Shape the cloud.</em></h1><p>Monitor your infrastructure, understand its patterns, and explore safer allocation decisions.</p></div><div className="auth-foot">Simulation mode · No infrastructure changes are applied</div></div>
     <form className="auth-form panel" onSubmit={submit}>
       <div className="brand-mark small"><Cloud size={19} /></div><span className="eyebrow">CLOUD OPERATIONS PLATFORM</span><h2>{register ? "Create your workspace" : "Welcome back"}</h2><p className="muted">Sign in to view your resource telemetry and AI insights.</p>
       <label>Email address<input type="email" required autoComplete="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="you@example.com" /></label>
@@ -92,7 +105,7 @@ function Assistant({token}: {token: string}) {
     } finally { setBusy(false); }
   };
   return <section className="assistant-layout">
-    <div className="assistant-intro panel"><div className="assistant-avatar"><CloudScene /><div className="avatar-badge"><Sparkles size={15} /></div></div><span className="eyebrow">YOUR CLOUD OPERATIONS COMPANION</span><h2>Ask with context.</h2><p className="muted">CLOUDMATE AI reads your persisted metrics and risk summaries. It can recommend and simulate actions, but it cannot change infrastructure.</p><div className="context-chip"><span className="live-dot" /> Account context connected</div></div>
+    <div className="assistant-intro panel"><div className="assistant-avatar"><CloudVisual /><div className="avatar-badge"><Sparkles size={15} /></div></div><span className="eyebrow">YOUR CLOUD OPERATIONS COMPANION</span><h2>Ask with context.</h2><p className="muted">CLOUDMATE AI reads your persisted metrics and risk summaries. It can recommend and simulate actions, but it cannot change infrastructure.</p><div className="context-chip"><span className="live-dot" /> Account context connected</div></div>
     <div className="chat panel">
       <div className="chat-head"><div><div className="chat-name"><span className="bot-dot"><Bot size={15} /></span> CLOUDMATE AI</div><small>Grounded in your account data</small></div><span className="online-pill">ONLINE</span></div>
       <div className="chat-messages">{messages.map((m, i) => <div key={i} className={`message-row ${m.role}`}><div className="message-avatar">{m.role === "assistant" ? <Cloud size={14} /> : "YOU"}</div><div className="message-bubble">{m.text || (busy && i === messages.length - 1 ? <span className="stream-cursor">▍</span> : "")}{m.role === "assistant" && m.text && <button className="copy-btn" title="Copy response" onClick={() => navigator.clipboard?.writeText(m.text)}><Copy size={13} /></button>}</div></div>)}{busy && <div className="typing"><i /><i /><i /><span>CloudMate is checking your data</span></div>}{notice && <div className="notice error">{notice}</div>}</div>
@@ -221,14 +234,14 @@ function PageHeading({eyebrow, title, subtitle}: {eyebrow: string; title: string
 
 function Overview({dashboard, alerts, cpu, memory, disk, network, health, highRisk, anomalyCount}: any) {
   return <><PageHeading eyebrow="INFRASTRUCTURE AT A GLANCE" title="Good day. Here's your cloud." subtitle="A live view of resource health, demand, and emerging operational signals." />
-    <section className="hero-panel panel"><div className="hero-copy"><span className="eyebrow">CLOUD ENVIRONMENT · {dashboard?.mode?.toUpperCase()}</span><h2>Infrastructure<br /><em>in motion.</em></h2><p>Your telemetry is connected. Explore current load and simulated allocation decisions.</p><button className="secondary-btn" onClick={() => window.dispatchEvent(new CustomEvent("navigate-page", {detail:"monitoring"}))}>Explore monitoring <ArrowUpRight size={15} /></button></div><CloudScene /><div className="hero-orbit orbit-one" /><div className="hero-orbit orbit-two" /><div className="hero-tag"><span className="live-dot" />Live environment</div></section>
+    <section className="hero-panel panel"><div className="hero-copy"><span className="eyebrow">CLOUD ENVIRONMENT · {dashboard?.mode?.toUpperCase()}</span><h2>Infrastructure<br /><em>in motion.</em></h2><p>Your telemetry is connected. Explore current load and simulated allocation decisions.</p><button className="secondary-btn" onClick={() => window.dispatchEvent(new CustomEvent("navigate-page", {detail:"monitoring"}))}>Explore monitoring <ArrowUpRight size={15} /></button></div><CloudVisual /><div className="hero-orbit orbit-one" /><div className="hero-orbit orbit-two" /><div className="hero-tag"><span className="live-dot" />Live environment</div></section>
     <div className="stats-grid">
       <StatCard title="CPU utilization" value={format(cpu)} icon={Cpu} tone="cyan" note="Account-wide latest average" />
       <StatCard title="Memory utilization" value={format(memory)} icon={MemoryStick} tone="violet" note="Account-wide latest average" />
       <StatCard title="Network activity" value={format(network, " Mbps")} icon={Network} tone="blue" note="Latest measured throughput" />
       <StatCard title="Infrastructure health" value={`${health}`} unit="/100" icon={Shield} tone="green" note={highRisk ? `${highRisk} resource(s) at high heuristic risk` : "No high risk score detected"} />
     </div>
-    <div className="dashboard-grid"><div className="wide"><ResourceChart data={dashboard?.timeline || []} /></div><div className="narrow"><NetworkChart data={dashboard?.timeline || []} /></div></div>
+    <div className="dashboard-grid"><div className="wide"><ChartBoundary><ResourceChart data={dashboard?.timeline || []} /></ChartBoundary></div><div className="narrow"><ChartBoundary><NetworkChart data={dashboard?.timeline || []} /></ChartBoundary></div></div>
     <div className="section-title"><div><span className="eyebrow">RESOURCE FLEET</span><h2>Active resources <small>{dashboard?.total_resources || 0}</small></h2></div><span className="caption">{dashboard?.active_instances || 0} active instances</span></div>
     <ResourceTable resources={dashboard?.resources || []} />
     <div className="section-title"><div><span className="eyebrow">NEEDS ATTENTION</span><h2>Current alerts</h2></div><span className="caption">{anomalyCount} anomaly events</span></div>
@@ -274,7 +287,7 @@ function Monitoring({dashboard, cpu, memory, disk, network, token, onAdded}: any
       <div className="resource-form-footer"><small>{liveMode ? "Read-only metrics. Enable Monitoring API and Ops Agent for full memory/disk coverage." : "This resource will use the labelled local simulation collector."}</small><button className="primary-btn" disabled={saving}>{saving ? "Adding…" : "Add to inventory"}</button></div>
     </form>}
     <div className="stats-grid four"><StatCard title="CPU" value={format(cpu)} icon={Cpu} tone="cyan" note="Latest fleet average" /><StatCard title="Memory" value={format(memory)} icon={MemoryStick} tone="violet" note="Latest fleet average" /><StatCard title="Disk" value={format(disk)} icon={HardDrive} tone="orange" note="Latest fleet average" /><StatCard title="Network" value={format(network, " Mbps")} icon={Network} tone="blue" note="Latest fleet average" /></div>
-    <div className="dashboard-grid"><div className="wide"><ResourceChart data={dashboard?.timeline || []} title="CPU, memory and disk history" /></div><div className="narrow"><NetworkChart data={dashboard?.timeline || []} /></div></div>
+    <div className="dashboard-grid"><div className="wide"><ChartBoundary><ResourceChart data={dashboard?.timeline || []} title="CPU, memory and disk history" /></ChartBoundary></div><div className="narrow"><ChartBoundary><NetworkChart data={dashboard?.timeline || []} /></ChartBoundary></div></div>
     <div className="section-title"><div><span className="eyebrow">COMPUTE INVENTORY</span><h2>Resource comparison</h2></div></div><ResourceTable resources={dashboard?.resources || []} />
   </>;
 }
@@ -282,7 +295,7 @@ function Predictions({data, onRun}: {data: any; onRun: () => void}) {
   return <><PageHeading eyebrow="PREDICTIVE OPERATIONS" title="AI predictions" subtitle="Forecasts use your stored time series; risk scores remain explainable heuristics until labelled incident data exists." />
     <div className="notice info"><Sparkles size={16} /><span>Risk scores are not calibrated failure probabilities. Forecast intervals are residual-based and depend on available history.</span></div>
     <div className="section-title"><div><span className="eyebrow">DEMAND OUTLOOK</span><h2>Six-step forecasts</h2></div><button className="secondary-btn" onClick={onRun}>Run &amp; save forecast</button></div>
-    <div className="prediction-grid">{(data?.items || []).map((item: any) => <section className="panel prediction-card" key={item.resource_id}><div className="panel-heading"><div><span className="eyebrow">RESOURCE FORECAST</span><h2>{item.resource_name}</h2></div><span className="resource-dot" /></div><div className="forecast-list">{Object.entries(item.metrics || {}).map(([key, f]: [string, any]) => <div className="forecast-row" key={key}><span>{key.replace("_", " ")}</span><b>{f.values?.length ? format(f.values[f.values.length - 1], key === "network_mbps" ? " Mbps" : "%") : "—"}</b><small>{f.method} · MAE {f.mae == null ? "n/a" : f.mae}</small></div>)}</div></section>)}</div>
+    <div className="prediction-grid">{(data?.items || []).map((item: any) => <section className="panel prediction-card" key={item.resource_id}><div className="panel-heading"><div><span className="eyebrow">RESOURCE FORECAST</span><h2>{item.resource_name}</h2></div><span className="resource-dot" /></div><div className="forecast-list">{Object.entries(item.metrics || {}).map(([key, f]: [string, any]) => <div className="forecast-row" key={key}><span>{key.replace("_", " ")}</span><b>{f.values?.length ? format(f.values[f.values.length - 1], key === "network_mbps" ? " Mbps" : "%") : "—"}</b><small>{f.method} · MAE {f.mae == null ? "n/a" : f.mae}</small></div>)}</div><div className="forecast-graphs">{Object.entries(item.metrics || {}).map(([key, forecast]: [string, any]) => <ChartBoundary key={key}><ForecastChart forecast={forecast} label={key.replace("_", " ")} /></ChartBoundary>)}</div></section>)}</div>
     <div className="section-title"><div><span className="eyebrow">FAILURE RISK</span><h2>Resource risk assessments</h2></div></div>
     <div className="risk-grid">{(data?.failure_risks || []).map((risk: any) => <div className="panel risk-card" key={risk.resource_id}><div className="risk-ring" style={{"--score": `${risk.risk_score * 3.6}deg`} as CSSProperties}><span>{risk.risk_score}<small>/100</small></span></div><div><h3>{risk.resource_name}</h3><span className={`risk-band ${risk.risk_band}`}>{risk.risk_band} · heuristic</span><p>{risk.contributors?.length ? risk.contributors.map((x: any) => `${x.metric} +${x.contribution}`).join(" · ") : "No elevated utilization contributors."}</p></div></div>)}</div>
   </>;

@@ -1,10 +1,10 @@
 import hashlib
 import math
 import random
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import numpy as np
-from sqlalchemy import desc, select
+from sqlalchemy import delete, desc, select
 from sqlalchemy.orm import Session
 from sklearn.ensemble import IsolationForest
 
@@ -314,3 +314,10 @@ def fallback_answer(question: str, dashboard: dict, risks: list[dict], allocatio
     if "anomal" in q:
         return "Anomalies are identified from stored metric history with Isolation Forest when enough observations exist, or a robust z-score fallback for shorter histories. Check Alerts for the resource and timestamp."
     return f"I can explain this account's stored metrics, risk assessments, anomalies, forecasts, and simulated allocation recommendations. Current mode is {dashboard.get('mode', 'unknown')}. Configure OPENROUTER_API_KEY on the backend for broader conversational help."
+
+
+def prune_old_metrics(db: Session) -> int:
+    cutoff = utcnow() - timedelta(days=settings.metric_retention_days)
+    result = db.execute(delete(Metric).where(Metric.timestamp < cutoff))
+    db.commit()
+    return int(result.rowcount or 0)

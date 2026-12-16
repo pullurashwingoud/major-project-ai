@@ -69,7 +69,7 @@ class ChatBody(BaseModel):
 async def lifespan(app: FastAPI):
     if settings.auto_create_schema:
         Base.metadata.create_all(bind=engine)
-    task = asyncio.create_task(simulation_loop()) if settings.simulation_mode else None
+    task = asyncio.create_task(simulation_loop())  # Simulation and configured cloud collectors share this lifecycle.
     yield
     if task:
         task.cancel()

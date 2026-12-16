@@ -1,7 +1,7 @@
 import { CSSProperties, FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { Activity, AlertTriangle, ArrowDownRight, ArrowUpRight, Bot, Boxes, Check, Cloud, Cpu, Gauge, LogOut, MemoryStick, MessageCircle, Network, Send, Server, Shield, Sparkles, Copy, RefreshCw, HardDrive, Plus } from "lucide-react";
 import { motion } from "framer-motion";
-import { getAlerts, getAnomalies, getDashboard, getOptimization, getPredictions, liveSocketUrl, runOptimization, runPrediction, sendChat, signIn, createResource } from "./api";
+import { getAlerts, getAnomalies, getDashboard, getOptimization, getPredictions, liveSocketUrl, runOptimization, runPrediction, streamChat, getChatHistory, signIn, createResource } from "./api";
 import type { Dashboard } from "./api";
 import CloudScene from "./CloudScene";
 import { NetworkChart, ResourceChart } from "./Charts";

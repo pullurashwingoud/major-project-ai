@@ -62,26 +62,45 @@ function Assistant({token}: {token: string}) {
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
+  useEffect(() => {
+    let active = true;
+    getChatHistory(token).then(result => {
+      if (active && result.items.length) setMessages(result.items.map(item => ({role: item.role, text: item.content})));
+    }).catch(() => { if (active) setNotice("Conversation history could not be loaded."); });
+    return () => { active = false; };
+  }, [token]);
   const send = async (text: string) => {
     if (!text.trim() || busy) return;
-    setMessages(m => [...m, {role: "user", text}]); setInput(""); setBusy(true); setNotice("");
+    setInput(""); setBusy(true); setNotice("");
+    setMessages(m => [...m, {role: "user", text}, {role: "assistant", text: ""}]);
     try {
-      const result = await sendChat(token, text);
-      setMessages(m => [...m, {role: "assistant", text: result.answer}]);
-    } catch (e) { setNotice(e instanceof Error ? e.message : "The assistant could not respond."); }
-    finally { setBusy(false); }
+      await streamChat(token, text, chunk => setMessages(m => {
+        const next = [...m];
+        const last = next[next.length - 1];
+        if (last?.role === "assistant") next[next.length - 1] = {...last, text: last.text + chunk};
+        return next;
+      }));
+    } catch (e) {
+      const message = e instanceof Error ? e.message : "The assistant could not respond.";
+      setNotice(message);
+      setMessages(m => {
+        const next = [...m];
+        const last = next[next.length - 1];
+        if (last?.role === "assistant" && !last.text) next[next.length - 1] = {...last, text: "I couldn't complete that response. Please retry."};
+        return next;
+      });
+    } finally { setBusy(false); }
   };
   return <section className="assistant-layout">
     <div className="assistant-intro panel"><div className="assistant-avatar"><CloudScene /><div className="avatar-badge"><Sparkles size={15} /></div></div><span className="eyebrow">YOUR CLOUD OPERATIONS COMPANION</span><h2>Ask with context.</h2><p className="muted">CLOUDMATE AI reads your persisted metrics and risk summaries. It can recommend and simulate actions, but it cannot change infrastructure.</p><div className="context-chip"><span className="live-dot" /> Account context connected</div></div>
     <div className="chat panel">
       <div className="chat-head"><div><div className="chat-name"><span className="bot-dot"><Bot size={15} /></span> CLOUDMATE AI</div><small>Grounded in your account data</small></div><span className="online-pill">ONLINE</span></div>
-      <div className="chat-messages">{messages.map((m, i) => <div key={i} className={`message-row ${m.role}`}><div className="message-avatar">{m.role === "assistant" ? <Cloud size={14} /> : "YOU"}</div><div className="message-bubble">{m.text}{m.role === "assistant" && <button className="copy-btn" title="Copy response" onClick={() => navigator.clipboard?.writeText(m.text)}><Copy size={13} /></button>}</div></div>)}{busy && <div className="typing"><i /><i /><i /><span>CloudMate is checking your data</span></div>}{notice && <div className="notice error">{notice}</div>}</div>
+      <div className="chat-messages">{messages.map((m, i) => <div key={i} className={`message-row ${m.role}`}><div className="message-avatar">{m.role === "assistant" ? <Cloud size={14} /> : "YOU"}</div><div className="message-bubble">{m.text || (busy && i === messages.length - 1 ? <span className="stream-cursor">▍</span> : "")}{m.role === "assistant" && m.text && <button className="copy-btn" title="Copy response" onClick={() => navigator.clipboard?.writeText(m.text)}><Copy size={13} /></button>}</div></div>)}{busy && <div className="typing"><i /><i /><i /><span>CloudMate is checking your data</span></div>}{notice && <div className="notice error">{notice}</div>}</div>
       <div className="suggestions">{["What is my CPU usage?", "Which resource has the highest risk?", "Should I scale anything?"].map(q => <button key={q} onClick={() => void send(q)}>{q}</button>)}</div>
       <form className="chat-input" onSubmit={e => {e.preventDefault(); void send(input);}}><input aria-label="Ask CLOUDMATE AI" value={input} onChange={e => setInput(e.target.value)} placeholder="Ask about your infrastructure…" /><button className="send-btn" disabled={busy || !input.trim()} aria-label="Send"><Send size={17} /></button></form>
     </div>
   </section>;
 }
-
 export default function App() {
   const [token, setToken] = useState(() => localStorage.getItem("cloudmate-token") || "");
   const [email, setEmail] = useState(() => localStorage.getItem("cloudmate-email") || "");

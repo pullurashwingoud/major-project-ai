@@ -293,6 +293,12 @@ def fallback_answer(question: str, dashboard: dict, risks: list[dict], allocatio
             return f"I don't have a stored {label.replace('_', ' ')} value for this account yet."
         unit = " Mbps" if label == "network_mbps" else "%"
         return f"The account-wide average {label.replace('_', ' ')} is {value:.1f}{unit} in {dashboard.get('mode', 'unknown')} mode. This value comes from the latest stored resource samples."
+    if "cloud computing" in q or "what is cloud" in q:
+        return "Cloud computing means renting computing resources such as servers, storage, and databases over a network. You can scale them as demand changes and pay according to the service model. In this project, simulation mode demonstrates monitoring and recommendations without connecting to a cloud account."
+    if "kubernetes" in q or "container orchestration" in q:
+        return "Kubernetes coordinates containers across a cluster. It can restart unhealthy containers, distribute service traffic, and scale workloads based on policy. CloudMate's current replica recommendations are simulations and do not submit changes to a Kubernetes cluster."
+    if "what is a load balancer" in q or "explain load balancing" in q:
+        return "A load balancer distributes incoming requests across healthy service instances. A production policy should consider capacity and health checks. CloudMate currently simulates replica-weighted distribution; it does not route live requests."
     if any(word in q for word in ("failure", "risk", "health")):
         if not risks:
             return "There are no stored resource risk assessments yet."

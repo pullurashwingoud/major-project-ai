@@ -72,8 +72,39 @@ export const getPredictions = (token: string) => request<any>("/api/predictions"
 export const getAlerts = (token: string) => request<{items: any[]}>("/api/alerts", token);
 export const getAnomalies = (token: string) => request<{items: any[]}>("/api/anomalies", token);
 export const getOptimization = (token: string) => request<any>("/api/optimization", token);
-export const sendChat = (token: string, question: string) =>
-  request<{answer: string; mode: string}>("/api/chat", token, { method: "POST", body: JSON.stringify({ question }) });
+export const getChatHistory = (token: string) => request<{items: {role: "user" | "assistant"; content: string; created_at: string}[]}>("/api/chat/history", token);
+export async function streamChat(token: string, question: string, onToken: (text: string) => void) {
+  const response = await fetch(`${API_URL}/api/chat/stream`, {
+    method: "POST",
+    headers: { "Authorization": `Bearer ${token}`, "Content-Type": "application/json", "Accept": "text/event-stream" },
+    body: JSON.stringify({ question })
+  });
+  if (!response.ok) {
+    let message = `Request failed (${response.status})`;
+    try { message = (await response.json()).detail || message; } catch { /* keep status */ }
+    throw new Error(message);
+  }
+  if (!response.body) throw new Error("Streaming is not available in this browser");
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let pending = "";
+  const consume = (line: string) => {
+    if (!line.startsWith("data:")) return;
+    try {
+      const event = JSON.parse(line.slice(5).trim());
+      if (event.type === "token" && typeof event.content === "string") onToken(event.content);
+    } catch { /* ignore incomplete SSE records */ }
+  };
+  while (true) {
+    const {value, done} = await reader.read();
+    pending += decoder.decode(value || new Uint8Array(), {stream: !done});
+    const lines = pending.split("\n");
+    pending = lines.pop() || "";
+    lines.forEach(consume);
+    if (done) break;
+  }
+  if (pending.trim()) consume(pending.trim());
+}
 
 export const runPrediction = (token: string) => request<any>("/api/predictions/run", token, { method: "POST" });
 export const runOptimization = (token: string) => request<any>("/api/optimization/simulate", token, { method: "POST" });

@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import re
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Literal
@@ -8,6 +9,7 @@ from typing import Literal
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from pydantic import BaseModel, EmailStr, Field, model_validator
 from sqlalchemy import desc, select
@@ -241,6 +243,81 @@ async def assistant_answer(question: str, context: dict, history: list[dict]) ->
             return "I couldn't reach the configured assistant model. Your dashboard data is still available; please retry shortly."
     from .analytics import fallback_answer
     return fallback_answer(question, context["dashboard"], context["risks"], context["optimization"])
+
+
+@app.get("/api/chat/history")
+def chat_history(limit: int = 40, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    rows = list(db.scalars(select(ChatMessage).where(ChatMessage.owner_id == user.id).order_by(ChatMessage.id.desc()).limit(min(max(limit, 1), 100))))
+    rows.reverse()
+    return {"items": [{"role": row.role, "content": row.content, "created_at": row.created_at.isoformat()} for row in rows]}
+
+
+@app.post("/api/chat/stream")
+async def chat_stream(body: ChatBody, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    ensure_initial_data(db, user)
+    history_rows = list(db.scalars(select(ChatMessage).where(ChatMessage.owner_id == user.id).order_by(ChatMessage.id.desc()).limit(12)))
+    history_rows.reverse()
+    history = [{"role": row.role, "content": row.content} for row in history_rows]
+    context = {
+        "dashboard": build_dashboard(db, user.id),
+        "risks": risk_assessments(db, user.id),
+        "optimization": optimization(db, user.id),
+    }
+
+    async def events():
+        answer_parts = []
+        mode = "openrouter" if settings.openrouter_api_key else "grounded_fallback"
+        if settings.openrouter_api_key:
+            messages = [
+                {"role": "system", "content": "You are CLOUDMATE AI. Use only supplied account context for project-specific facts. Never invent metrics, predictions, or completed actions. Explain uncertainty. Recommendations and simulations only; never claim infrastructure changes. If data is absent, say so. Context JSON: " + json.dumps(context, ensure_ascii=False)},
+                *history[-8:],
+                {"role": "user", "content": body.question},
+            ]
+            try:
+                async with httpx.AsyncClient(timeout=45) as client:
+                    async with client.stream(
+                        "POST", "https://openrouter.ai/api/v1/chat/completions",
+                        headers={"Authorization": f"Bearer {settings.openrouter_api_key}", "Content-Type": "application/json"},
+                        json={"model": settings.openrouter_model, "messages": messages, "temperature": 0.2, "stream": True},
+                    ) as response:
+                        response.raise_for_status()
+                        async for line in response.aiter_lines():
+                            if not line.startswith("data:"):
+                                continue
+                            payload = line[5:].strip()
+                            if payload == "[DONE]":
+                                break
+                            try:
+                                token = json.loads(payload).get("choices", [{}])[0].get("delta", {}).get("content", "")
+                            except (ValueError, IndexError, AttributeError):
+                                token = ""
+                            if token:
+                                answer_parts.append(token)
+                                yield "data: " + json.dumps({"type": "token", "content": token}, ensure_ascii=False) + "\n\n"
+            except Exception:
+                if not answer_parts:
+                    answer_parts.append("I couldn't reach the configured assistant model. Your dashboard data is still available; please retry shortly.")
+                    yield "data: " + json.dumps({"type": "token", "content": answer_parts[-1]}) + "\n\n"
+                else:
+                    tail = "\n\nThe model stream was interrupted; this response may be incomplete."
+                    answer_parts.append(tail)
+                    yield "data: " + json.dumps({"type": "token", "content": tail}) + "\n\n"
+        else:
+            from .analytics import fallback_answer
+            answer = fallback_answer(body.question, context["dashboard"], context["risks"], context["optimization"])
+            for chunk in re.findall(r"\S+\s*", answer):
+                answer_parts.append(chunk)
+                yield "data: " + json.dumps({"type": "token", "content": chunk}, ensure_ascii=False) + "\n\n"
+                await asyncio.sleep(0)
+        full_answer = "".join(answer_parts)
+        db.add_all([
+            ChatMessage(owner_id=user.id, role="user", content=body.question),
+            ChatMessage(owner_id=user.id, role="assistant", content=full_answer),
+        ])
+        db.commit()
+        yield "data: " + json.dumps({"type": "done", "mode": mode}) + "\n\n"
+
+    return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 @app.post("/api/chat")

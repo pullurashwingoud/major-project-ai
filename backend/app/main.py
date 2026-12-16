@@ -223,6 +223,18 @@ def simulate_optimization(db: Session = Depends(get_db), user: User = Depends(cu
     return result
 
 
+def assistant_context(db: Session, owner_id: int) -> dict:
+    dashboard = build_dashboard(db, owner_id)
+    for resource in dashboard.get("resources", []):
+        resource.pop("project_id", None)
+        resource.pop("provider_resource_id", None)
+    return {
+        "dashboard": dashboard,
+        "risks": risk_assessments(db, owner_id),
+        "optimization": optimization(db, owner_id),
+    }
+
+
 async def assistant_answer(question: str, context: dict, history: list[dict]) -> str:
     if settings.openrouter_api_key:
         messages = [
@@ -258,11 +270,7 @@ async def chat_stream(body: ChatBody, db: Session = Depends(get_db), user: User 
     history_rows = list(db.scalars(select(ChatMessage).where(ChatMessage.owner_id == user.id).order_by(ChatMessage.id.desc()).limit(12)))
     history_rows.reverse()
     history = [{"role": row.role, "content": row.content} for row in history_rows]
-    context = {
-        "dashboard": build_dashboard(db, user.id),
-        "risks": risk_assessments(db, user.id),
-        "optimization": optimization(db, user.id),
-    }
+    context = assistant_context(db, user.id)
 
     async def events():
         answer_parts = []
@@ -326,10 +334,7 @@ async def chat(body: ChatBody, db: Session = Depends(get_db), user: User = Depen
     history_rows = list(db.scalars(select(ChatMessage).where(ChatMessage.owner_id == user.id).order_by(ChatMessage.id.desc()).limit(12)))
     history_rows.reverse()
     history = [{"role": row.role, "content": row.content} for row in history_rows]
-    dashboard_data = build_dashboard(db, user.id)
-    risks = risk_assessments(db, user.id)
-    allocation = optimization(db, user.id)
-    context = {"dashboard": dashboard_data, "risks": risks, "optimization": allocation}
+    context = assistant_context(db, user.id)
     answer = await assistant_answer(body.question, context, history)
     db.add_all([ChatMessage(owner_id=user.id, role="user", content=body.question), ChatMessage(owner_id=user.id, role="assistant", content=answer)])
     db.commit()

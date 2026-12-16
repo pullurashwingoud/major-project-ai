@@ -30,6 +30,11 @@ jobs:
           cache-dependency-path: frontend/package.json
       - run: npm install
         working-directory: frontend
+      - name: Report frontend dependency advisories
+        run: |
+          npm audit --json > audit-report.json || true
+          node -e "const a=require('./audit-report.json'); const v=Object.values(a.vulnerabilities || {}).map(x => ({name:x.name,severity:x.severity,isDirect:x.isDirect,fixAvailable:x.fixAvailable,via:x.via.map(y => typeof y === 'string' ? y : {title:y.title,url:y.url,range:y.range})})); console.log(JSON.stringify({summary:a.metadata?.vulnerabilities,details:v},null,2))"
+        working-directory: frontend
       - run: npm test
         working-directory: frontend
       - run: npm run typecheck && npm run build

@@ -51,3 +51,27 @@ def test_resource_metrics_are_isolated_by_account(client):
     resource_id = client.get("/api/resources", headers={"Authorization": f"Bearer {owner_token}"}).json()[0]["id"]
     response = client.get(f"/api/resources/{resource_id}/metrics", headers={"Authorization": f"Bearer {other_token}"})
     assert response.status_code == 404
+
+
+
+def test_prediction_run_and_history_are_persisted(client):
+    token = create_account(client, "forecast@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+    run = client.post("/api/predictions/run", headers=headers)
+    assert run.status_code == 200
+    assert run.json()["run_id"] > 0
+    history = client.get("/api/predictions/history", headers=headers)
+    assert history.status_code == 200
+    assert history.json()["items"][0]["result"]["horizon_steps"] == 6
+
+
+def test_chat_stream_returns_grounded_reply_and_persists_history(client):
+    token = create_account(client, "assistant@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+    response = client.post("/api/chat/stream", headers=headers, json={"question": "What is my CPU usage?"})
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert '"type": "token"' in response.text
+    history = client.get("/api/chat/history", headers=headers).json()["items"]
+    assert [item["role"] for item in history] == ["user", "assistant"]
+    assert "stored resource samples" in history[-1]["content"]

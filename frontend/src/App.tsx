@@ -1,7 +1,7 @@
 import { CSSProperties, FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { Activity, AlertTriangle, ArrowDownRight, ArrowUpRight, Bot, Boxes, Check, Cloud, Cpu, Gauge, LogOut, MemoryStick, MessageCircle, Network, Send, Server, Shield, Sparkles, Copy, RefreshCw, HardDrive, Plus } from "lucide-react";
 import { motion } from "framer-motion";
-import { getAlerts, getAnomalies, getDashboard, getOptimization, getPredictions, liveSocketUrl, runOptimization, runPrediction, sendChat, signIn } from "./api";
+import { getAlerts, getAnomalies, getDashboard, getOptimization, getPredictions, liveSocketUrl, runOptimization, runPrediction, sendChat, signIn, createResource } from "./api";
 import type { Dashboard } from "./api";
 import CloudScene from "./CloudScene";
 import { NetworkChart, ResourceChart } from "./Charts";
@@ -219,7 +219,6 @@ function Overview({dashboard, alerts, cpu, memory, disk, network, health, highRi
 
 function Monitoring({dashboard, cpu, memory, disk, network, token, onAdded}: any) {
   const [showForm, setShowForm] = useState(false);
-  const [provider, setProvider] = useState<"simulation" | "google_cloud_monitoring">("simulation");
   const [name, setName] = useState("");
   const [region, setRegion] = useState("local");
   const [projectId, setProjectId] = useState("");
@@ -229,6 +228,7 @@ function Monitoring({dashboard, cpu, memory, disk, network, token, onAdded}: any
   async function submit(e: FormEvent) {
     e.preventDefault(); setSaving(true); setError("");
     try {
+      const provider = dashboard?.mode === "google_cloud_monitoring" ? "google_cloud_monitoring" : "simulation";
       await createResource(token, {
         name, region, provider,
         project_id: provider === "google_cloud_monitoring" ? projectId : null,

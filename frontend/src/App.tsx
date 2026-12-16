@@ -1,6 +1,7 @@
-import { CSSProperties, FormEvent, ReactNode, Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
+import { CSSProperties, FormEvent, ReactNode, Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Activity, AlertTriangle, ArrowDownRight, ArrowUpRight, Bot, Boxes, Check, Cloud, Cpu, Gauge, LogOut, MemoryStick, MessageCircle, Network, Send, Server, Shield, Sparkles, Copy, RefreshCw, HardDrive, Plus } from "lucide-react";
-import { motion, useReducedMotion } from "framer-motion";
+import { gsap } from "gsap";
+import { usePrefersReducedMotion } from "./motion";
 import { getAlerts, getAnomalies, getDashboard, getOptimization, getPredictions, liveSocketUrl, runOptimization, runPrediction, streamChat, getChatHistory, signIn, createResource } from "./api";
 import type { Dashboard } from "./api";
 const CloudScene = lazy(() => import("./CloudScene"));
@@ -9,7 +10,7 @@ const NetworkChart = lazy(() => import("./Charts").then(module => ({default: mod
 const ForecastChart = lazy(() => import("./Charts").then(module => ({default: module.ForecastChart})));
 
 function CloudVisual() {
-  const reduced = useReducedMotion();
+  const reduced = usePrefersReducedMotion();
   const supported = typeof window !== "undefined" && "WebGLRenderingContext" in window;
   if (reduced || !supported) return <div className="cloud-fallback" aria-hidden="true"><span /><span /><span /></div>;
   return <Suspense fallback={<div className="cloud-fallback" aria-hidden="true"><span /><span /><span /></div>}><CloudScene /></Suspense>;
@@ -62,10 +63,22 @@ function AuthScreen({onAuth}: {onAuth: (token: string, email: string) => void}) 
 }
 
 function StatCard({title, value, unit, icon: Icon, tone, note}: {title: string; value: string; unit?: string; icon: typeof Cpu; tone: string; note: string}) {
-  return <motion.section className="panel stat-card" initial={{opacity: 0, y: 10}} animate={{opacity: 1, y: 0}} transition={{duration: 0.35}}>
+  const cardRef = useRef<HTMLElement | null>(null);
+  const reducedMotion = usePrefersReducedMotion();
+
+  useLayoutEffect(() => {
+    const card = cardRef.current;
+    if (!card || reducedMotion) return;
+    const context = gsap.context(() => {
+      gsap.fromTo(card, {autoAlpha: 0, y: 14}, {autoAlpha: 1, y: 0, duration: 0.42, ease: "power2.out"});
+    }, card);
+    return () => context.revert();
+  }, [reducedMotion]);
+
+  return <section ref={cardRef} className="panel stat-card">
     <div className="stat-top"><span>{title}</span><span className={`stat-icon ${tone}`}><Icon size={17} /></span></div>
     <div className="stat-value">{value}<small>{unit}</small></div><div className="stat-note"><span className="trend-mark"><ArrowUpRight size={13} /></span>{note}</div>
-  </motion.section>;
+  </section>;
 }
 
 function Assistant({token}: {token: string}) {

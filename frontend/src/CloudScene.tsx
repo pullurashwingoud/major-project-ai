@@ -1,6 +1,7 @@
-import { Canvas, useFrame } from "@react-three/fiber";
-import { useMemo, useRef } from "react";
-import { useReducedMotion } from "framer-motion";
+import { Canvas } from "@react-three/fiber";
+import { useLayoutEffect, useMemo, useRef } from "react";
+import { gsap } from "gsap";
+import { usePrefersReducedMotion } from "./motion";
 import * as THREE from "three";
 
 function CloudCore() {
@@ -17,12 +18,15 @@ function CloudCore() {
     }
     return values;
   }, []);
-  useFrame((state, delta) => {
-    if (group.current) {
-      group.current.rotation.y += delta * 0.045;
-      group.current.rotation.x = Math.sin(state.clock.elapsedTime * 0.16) * 0.07;
-    }
-  });
+  useLayoutEffect(() => {
+    const cloud = group.current;
+    if (!cloud) return;
+    const context = gsap.context(() => {
+      gsap.to(cloud.rotation, { y: Math.PI * 2, duration: 72, ease: "none", repeat: -1 });
+      gsap.to(cloud.rotation, { x: 0.07, duration: 4, ease: "sine.inOut", repeat: -1, yoyo: true });
+    }, group);
+    return () => context.revert();
+  }, []);
   return (
     <group ref={group}>
       <mesh position={[-0.55, 0, 0]}><sphereGeometry args={[0.8, 32, 32]} /><meshStandardMaterial color="#1c7cf2" roughness={0.28} metalness={0.35} transparent opacity={0.72} /></mesh>
@@ -43,7 +47,7 @@ function CloudCore() {
 }
 
 export default function CloudScene() {
-  const reduced = useReducedMotion();
+  const reduced = usePrefersReducedMotion();
   const supported = typeof window !== "undefined" && "WebGLRenderingContext" in window;
   if (reduced || !supported) return <div className="cloud-fallback" aria-label="Cloud infrastructure illustration"><span /><span /><span /></div>;
   return <div className="cloud-scene" aria-hidden="true">

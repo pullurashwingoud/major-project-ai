@@ -6,7 +6,7 @@ CloudMate AI is a cloud resource monitoring and decision-support platform for lo
 
 ## Architecture
 
-- **Frontend:** React, TypeScript, Vite, Tailwind CSS, Framer Motion, Recharts, React Three Fiber.
+- **Frontend:** React, TypeScript, Vite, Tailwind CSS, GSAP, Recharts, React Three Fiber.
 - **Backend:** Python 3.11+, FastAPI, Pydantic, SQLAlchemy, JWT authentication.
 - **Database:** PostgreSQL in Docker Compose; SQLite fallback for local API development.
 - **Analytics:** Persistence vs. linear-trend forecast selection on a chronological holdout, residual intervals, Isolation Forest anomaly detection with robust z-score fallback, explainable risk scores, and static/reactive/AI allocation simulations.

@@ -1,0 +1,1 @@
+Alembic migration scripts live in this directory. For deployments, set AUTO_CREATE_SCHEMA=false and run alembic upgrade head with the same DATABASE_URL before starting the API. Review future schema changes as explicit migrations; do not mutate an applied revision.

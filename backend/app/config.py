@@ -8,6 +8,7 @@ class Settings(BaseSettings):
     jwt_expire_minutes: int = 720
     simulation_mode: bool = True
     simulation_interval_seconds: int = 5
+    auto_create_schema: bool = True
     openrouter_api_key: str = ""
     openrouter_model: str = "openai/gpt-4o-mini"
     cors_origins: str = "http://localhost:5173"

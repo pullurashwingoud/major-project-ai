@@ -75,4 +75,4 @@ The containerized API can later run on Cloud Run with Cloud SQL for PostgreSQL. 
 
 ## Safety and production work
 
-The assistant has read-only tools and receives only the authenticated user's persisted resource context. Optimization endpoints simulate and recommend; they do not call cloud control APIs. Before production use, add database migrations, token refresh/revocation, rate limiting, audit logging, stricter security headers, backup/restore automation, and operational monitoring.
+The assistant has read-only tools and receives only the authenticated user's persisted resource context. Optimization endpoints simulate and recommend; they do not call cloud control APIs. Alembic migrations are provided for the initial schema. For production, run migrations before startup and set AUTO_CREATE_SCHEMA=false. Add token refresh/revocation, rate limiting, audit logging, stricter security headers, backup/restore automation, and operational monitoring before production use.

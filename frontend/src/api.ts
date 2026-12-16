@@ -1,5 +1,13 @@
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:8000";
 
+export function liveSocketUrl(token: string) {
+  const url = new URL(API_URL);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  url.pathname = "/api/ws/live";
+  url.search = new URLSearchParams({ token }).toString();
+  return url.toString();
+}
+
 export type MetricPoint = {
   timestamp: string;
   cpu_percent: number;
@@ -66,3 +74,6 @@ export const getAnomalies = (token: string) => request<{items: any[]}>("/api/ano
 export const getOptimization = (token: string) => request<any>("/api/optimization", token);
 export const sendChat = (token: string, question: string) =>
   request<{answer: string; mode: string}>("/api/chat", token, { method: "POST", body: JSON.stringify({ question }) });
+
+export const runPrediction = (token: string) => request<any>("/api/predictions/run", token, { method: "POST" });
+export const runOptimization = (token: string) => request<any>("/api/optimization/simulate", token, { method: "POST" });

@@ -7,7 +7,7 @@ from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconn
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from pydantic import BaseModel, EmailStr, Field
-from sqlalchemy import select
+from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
 from .analytics import (
@@ -50,7 +50,8 @@ class ChatBody(BaseModel):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    Base.metadata.create_all(bind=engine)
+    if settings.auto_create_schema:
+        Base.metadata.create_all(bind=engine)
     task = asyncio.create_task(simulation_loop()) if settings.simulation_mode else None
     yield
     if task:
@@ -153,9 +154,24 @@ def resource_metrics(resource_id: int, limit: int = 120, db: Session = Depends(g
 def get_predictions(db: Session = Depends(get_db), user: User = Depends(current_user)):
     ensure_initial_data(db, user)
     result = {"generated_at": datetime.now(timezone.utc).isoformat(), "mode": "simulation" if settings.simulation_mode else "cloud", "horizon_steps": 6, "items": forecasts(db, user.id), "failure_risks": risk_assessments(db, user.id)}
-    db.add(PredictionRun(owner_id=user.id, result=result))
-    db.commit()
     return result
+
+
+@app.post("/api/predictions/run")
+def save_prediction_run(db: Session = Depends(get_db), user: User = Depends(current_user)):
+    ensure_initial_data(db, user)
+    result = {"generated_at": datetime.now(timezone.utc).isoformat(), "mode": "simulation" if settings.simulation_mode else "cloud", "horizon_steps": 6, "items": forecasts(db, user.id), "failure_risks": risk_assessments(db, user.id)}
+    run = PredictionRun(owner_id=user.id, result=result)
+    db.add(run)
+    db.commit()
+    db.refresh(run)
+    return {"run_id": run.id, **result}
+
+
+@app.get("/api/predictions/history")
+def prediction_history(limit: int = 20, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    rows = list(db.scalars(select(PredictionRun).where(PredictionRun.owner_id == user.id).order_by(desc(PredictionRun.created_at)).limit(min(max(limit, 1), 100))))
+    return {"items": [{"id": row.id, "created_at": row.created_at.isoformat(), "result": row.result} for row in rows]}
 
 
 @app.get("/api/anomalies")

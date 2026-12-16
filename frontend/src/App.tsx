@@ -1,7 +1,7 @@
-import { FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { CSSProperties, FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { Activity, AlertTriangle, ArrowDownRight, ArrowUpRight, Bot, Boxes, Check, Cloud, Cpu, Gauge, LogOut, MemoryStick, MessageCircle, Network, Send, Server, Shield, Sparkles, Copy, RefreshCw, HardDrive } from "lucide-react";
 import { motion } from "framer-motion";
-import { getAlerts, getAnomalies, getDashboard, getOptimization, getPredictions, sendChat, signIn } from "./api";
+import { getAlerts, getAnomalies, getDashboard, getOptimization, getPredictions, liveSocketUrl, runOptimization, runPrediction, sendChat, signIn } from "./api";
 import type { Dashboard } from "./api";
 import CloudScene from "./CloudScene";
 import { NetworkChart, ResourceChart } from "./Charts";
@@ -112,7 +112,25 @@ export default function App() {
   useEffect(() => { if (token) void load(true); }, [token, load]);
   useEffect(() => {
     if (!token) return;
-    const timer = window.setInterval(() => void load(false), 10000);
+    const socket = new WebSocket(liveSocketUrl(token));
+    socket.onmessage = event => {
+      try { setDashboard(JSON.parse(event.data) as Dashboard); } catch { /* ignore malformed snapshots */ }
+    };
+    return () => socket.close();
+  }, [token]);
+
+  useEffect(() => {
+    const handler = (event: Event) => {
+      const target = (event as CustomEvent<Page>).detail;
+      if (nav.some(item => item.id === target)) setPage(target);
+    };
+    window.addEventListener("navigate-page", handler);
+    return () => window.removeEventListener("navigate-page", handler);
+  }, []);
+
+  useEffect(() => {
+    if (!token) return;
+    const timer = window.setInterval(() => void load(false), 60000);
     return () => window.clearInterval(timer);
   }, [token, load]);
 
@@ -123,6 +141,22 @@ export default function App() {
   function logout() {
     localStorage.removeItem("cloudmate-token"); localStorage.removeItem("cloudmate-email");
     setToken(""); setEmail(""); setDashboard(null);
+  }
+
+  async function saveForecastRun() {
+    try {
+      const result = await runPrediction(token);
+      setPredictions(result);
+      setNotice({type: "success", text: "Forecast run saved to prediction history."});
+    } catch (e) { setNotice({type: "error", text: e instanceof Error ? e.message : "Could not save forecast run"}); }
+  }
+
+  async function saveOptimizationRun() {
+    try {
+      const result = await runOptimization(token);
+      setAllocation(result);
+      setNotice({type: "success", text: "Optimization simulation saved. No infrastructure was changed."});
+    } catch (e) { setNotice({type: "error", text: e instanceof Error ? e.message : "Could not run allocation simulation"}); }
   }
 
   const current = dashboard?.metrics || {};
@@ -151,8 +185,8 @@ export default function App() {
         {loading && !dashboard ? <div className="loading-panel panel"><div className="loader" /><p>Connecting to your resource telemetry…</p></div> : <>
           {page === "overview" && <Overview dashboard={dashboard} alerts={alerts} cpu={cpu} memory={memory} disk={disk} network={network} health={health} highRisk={highRisk} anomalyCount={anomalyCount} />}
           {page === "monitoring" && <Monitoring dashboard={dashboard} cpu={cpu} memory={memory} disk={disk} network={network} />}
-          {page === "predictions" && <Predictions data={predictions} />}
-          {page === "optimization" && <Optimization data={allocation} onSimulate={() => void load(true)} />}
+          {page === "predictions" && <Predictions data={predictions} onRun={() => void saveForecastRun()} />}
+          {page === "optimization" && <Optimization data={allocation} onSimulate={() => void saveOptimizationRun()} />}
           {page === "alerts" && <AlertsView items={alerts} anomalyCount={anomalyCount} />}
           {page === "assistant" && <Assistant token={token} />}
         </>}
@@ -191,13 +225,13 @@ function Monitoring({dashboard, cpu, memory, disk, network}: any) {
   </>;
 }
 
-function Predictions({data}: {data: any}) {
+function Predictions({data, onRun}: {data: any; onRun: () => void}) {
   return <><PageHeading eyebrow="PREDICTIVE OPERATIONS" title="AI predictions" subtitle="Forecasts use your stored time series; risk scores remain explainable heuristics until labelled incident data exists." />
     <div className="notice info"><Sparkles size={16} /><span>Risk scores are not calibrated failure probabilities. Forecast intervals are residual-based and depend on available history.</span></div>
-    <div className="section-title"><div><span className="eyebrow">DEMAND OUTLOOK</span><h2>Six-step forecasts</h2></div><span className="caption">Model chosen by chronological holdout MAE</span></div>
+    <div className="section-title"><div><span className="eyebrow">DEMAND OUTLOOK</span><h2>Six-step forecasts</h2></div><button className="secondary-btn" onClick={onRun}>Run &amp; save forecast</button></div>
     <div className="prediction-grid">{(data?.items || []).map((item: any) => <section className="panel prediction-card" key={item.resource_id}><div className="panel-heading"><div><span className="eyebrow">RESOURCE FORECAST</span><h2>{item.resource_name}</h2></div><span className="resource-dot" /></div><div className="forecast-list">{Object.entries(item.metrics || {}).map(([key, f]: [string, any]) => <div className="forecast-row" key={key}><span>{key.replace("_", " ")}</span><b>{f.values?.length ? format(f.values[f.values.length - 1], key === "network_mbps" ? " Mbps" : "%") : "—"}</b><small>{f.method} · MAE {f.mae == null ? "n/a" : f.mae}</small></div>)}</div></section>)}</div>
     <div className="section-title"><div><span className="eyebrow">FAILURE RISK</span><h2>Resource risk assessments</h2></div></div>
-    <div className="risk-grid">{(data?.failure_risks || []).map((risk: any) => <div className="panel risk-card" key={risk.resource_id}><div className="risk-ring" style={{"--score": `${risk.risk_score * 3.6}deg`} as React.CSSProperties}><span>{risk.risk_score}<small>/100</small></span></div><div><h3>{risk.resource_name}</h3><span className={`risk-band ${risk.risk_band}`}>{risk.risk_band} · heuristic</span><p>{risk.contributors?.length ? risk.contributors.map((x: any) => `${x.metric} +${x.contribution}`).join(" · ") : "No elevated utilization contributors."}</p></div></div>)}</div>
+    <div className="risk-grid">{(data?.failure_risks || []).map((risk: any) => <div className="panel risk-card" key={risk.resource_id}><div className="risk-ring" style={{"--score": `${risk.risk_score * 3.6}deg`} as CSSProperties}><span>{risk.risk_score}<small>/100</small></span></div><div><h3>{risk.resource_name}</h3><span className={`risk-band ${risk.risk_band}`}>{risk.risk_band} · heuristic</span><p>{risk.contributors?.length ? risk.contributors.map((x: any) => `${x.metric} +${x.contribution}`).join(" · ") : "No elevated utilization contributors."}</p></div></div>)}</div>
   </>;
 }
 

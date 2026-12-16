@@ -14,12 +14,13 @@ from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
 from .analytics import (
-    METRICS, anomalies, build_dashboard, collect_metrics, collect_google_metrics, ensure_resources,
+    METRICS, anomalies, build_dashboard, collect_metrics, ensure_resources,
     forecasts, latest_metric, metric_dict, optimization, resource_rows,
     risk_assessments, series_for, sync_alerts,
 )
 from .config import settings
 from .db import Base, SessionLocal, engine, get_db
+from .gcp_metrics import collect_google_metrics
 from .models import ChatMessage, OptimizationRun, PredictionRun, Resource, User
 from .security import create_access_token, hash_password, token_user_id, verify_password
 

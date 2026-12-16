@@ -75,3 +75,36 @@ def test_chat_stream_returns_grounded_reply_and_persists_history(client):
     history = client.get("/api/chat/history", headers=headers).json()["items"]
     assert [item["role"] for item in history] == ["user", "assistant"]
     assert "stored resource samples" in history[-1]["content"]
+
+
+def test_cloud_mode_starts_metric_collector(monkeypatch):
+    import asyncio
+    from app import main
+
+    monkeypatch.setattr(main.settings, "simulation_mode", False)
+    monkeypatch.setattr(main.settings, "auto_create_schema", False)
+    scheduled = []
+
+    class ScheduledTask:
+        def __init__(self, coroutine):
+            self.coroutine = coroutine
+            scheduled.append(coroutine)
+
+        def cancel(self):
+            self.coroutine.close()
+
+        def __await__(self):
+            async def finish():
+                return None
+            return finish().__await__()
+
+    monkeypatch.setattr(main.asyncio, "create_task", lambda coroutine: ScheduledTask(coroutine))
+
+    async def exercise_lifespan():
+        async with main.lifespan(main.app):
+            pass
+
+    asyncio.run(exercise_lifespan())
+    assert len(scheduled) == 1
+    assert scheduled[0].cr_code.co_name == "simulation_loop"
+    assert scheduled[0].cr_frame is None

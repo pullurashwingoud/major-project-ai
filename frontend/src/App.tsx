@@ -12,7 +12,7 @@ function CloudVisual() {
   const reduced = useReducedMotion();
   const supported = typeof window !== "undefined" && "WebGLRenderingContext" in window;
   if (reduced || !supported) return <div className="cloud-fallback" aria-hidden="true"><span /><span /><span /></div>;
-  return <Suspense fallback={<div className="cloud-fallback" aria-hidden="true"><span /><span /><span /></div>}><CloudVisual /></Suspense>;
+  return <Suspense fallback={<div className="cloud-fallback" aria-hidden="true"><span /><span /><span /></div>}><CloudScene /></Suspense>;
 }
 
 function ChartBoundary({children}: {children: ReactNode}) {

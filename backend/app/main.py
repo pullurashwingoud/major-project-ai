@@ -1,0 +1,247 @@
+import asyncio
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+
+import httpx
+from fastapi import Depends, FastAPI, HTTPException, WebSocket, WebSocketDisconnect, status
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
+from pydantic import BaseModel, EmailStr, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from .analytics import (
+    METRICS, anomalies, build_dashboard, collect_metrics, ensure_resources,
+    forecasts, latest_metric, metric_dict, optimization, resource_rows,
+    risk_assessments, series_for, sync_alerts,
+)
+from .config import settings
+from .db import Base, SessionLocal, engine, get_db
+from .models import ChatMessage, OptimizationRun, PredictionRun, Resource, User
+from .security import create_access_token, hash_password, token_user_id, verify_password
+
+oauth2 = OAuth2PasswordBearer(tokenUrl="/api/auth/login")
+
+
+def current_user(token: str = Depends(oauth2), db: Session = Depends(get_db)) -> User:
+    user_id = token_user_id(token)
+    user = db.get(User, user_id) if user_id else None
+    if not user:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired access token")
+    return user
+
+
+class RegisterBody(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=10, max_length=128)
+
+
+class ResourceBody(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    region: str = Field(default="local", max_length=80)
+    cpu_cores: int = Field(default=2, ge=1, le=256)
+    memory_gb: float = Field(default=4, gt=0, le=4096)
+    disk_gb: float = Field(default=50, gt=0, le=100000)
+
+
+class ChatBody(BaseModel):
+    question: str = Field(min_length=1, max_length=4000)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    Base.metadata.create_all(bind=engine)
+    task = asyncio.create_task(simulation_loop()) if settings.simulation_mode else None
+    yield
+    if task:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+
+app = FastAPI(title="CloudMate AI API", version="0.1.0", lifespan=lifespan)
+origins = [x.strip() for x in settings.cors_origins.split(",") if x.strip()]
+app.add_middleware(
+    CORSMiddleware, allow_origins=origins, allow_credentials=True,
+    allow_methods=["*"], allow_headers=["*"],
+)
+
+
+async def simulation_loop():
+    while True:
+        db = SessionLocal()
+        try:
+            ids = list(db.scalars(select(User.id)))
+            for owner_id in ids:
+                collect_metrics(db, owner_id)
+        except Exception:
+            db.rollback()
+        finally:
+            db.close()
+        await asyncio.sleep(max(2, settings.simulation_interval_seconds))
+
+
+def ensure_initial_data(db: Session, user: User):
+    resources = ensure_resources(db, user.id)
+    if not any(latest_metric(db, r.id) for r in resources):
+        collect_metrics(db, user.id)
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok", "mode": "simulation" if settings.simulation_mode else "cloud"}
+
+
+@app.post("/api/auth/register")
+def register(body: RegisterBody, db: Session = Depends(get_db)):
+    email = body.email.lower()
+    if db.scalar(select(User.id).where(User.email == email)):
+        raise HTTPException(status_code=409, detail="An account with this email already exists")
+    user = User(email=email, password_hash=hash_password(body.password))
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    ensure_initial_data(db, user)
+    return {"access_token": create_access_token(user.id), "token_type": "bearer", "user": {"id": user.id, "email": user.email}}
+
+
+@app.post("/api/auth/login")
+def login(form: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
+    user = db.scalar(select(User).where(User.email == form.username.lower()))
+    if not user or not verify_password(form.password, user.password_hash):
+        raise HTTPException(status_code=401, detail="Email or password is incorrect")
+    ensure_initial_data(db, user)
+    return {"access_token": create_access_token(user.id), "token_type": "bearer", "user": {"id": user.id, "email": user.email}}
+
+
+@app.get("/api/auth/me")
+def me(user: User = Depends(current_user)):
+    return {"id": user.id, "email": user.email}
+
+
+@app.get("/api/dashboard")
+def dashboard(db: Session = Depends(get_db), user: User = Depends(current_user)):
+    return build_dashboard(db, user.id)
+
+
+@app.get("/api/resources")
+def get_resources(db: Session = Depends(get_db), user: User = Depends(current_user)):
+    ensure_initial_data(db, user)
+    return build_dashboard(db, user.id)["resources"]
+
+
+@app.post("/api/resources", status_code=201)
+def add_resource(body: ResourceBody, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    resource = Resource(owner_id=user.id, name=body.name, region=body.region, cpu_cores=body.cpu_cores, memory_gb=body.memory_gb, disk_gb=body.disk_gb, provider="simulation")
+    db.add(resource)
+    db.commit()
+    db.refresh(resource)
+    return {"id": resource.id, "name": resource.name, "provider": resource.provider, "region": resource.region, "replicas": resource.replicas}
+
+
+@app.get("/api/resources/{resource_id}/metrics")
+def resource_metrics(resource_id: int, limit: int = 120, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    resource = db.scalar(select(Resource).where(Resource.id == resource_id, Resource.owner_id == user.id))
+    if not resource:
+        raise HTTPException(status_code=404, detail="Resource not found")
+    return [metric_dict(x) for x in series_for(db, resource.id, min(max(limit, 1), 1000))]
+
+
+@app.get("/api/predictions")
+def get_predictions(db: Session = Depends(get_db), user: User = Depends(current_user)):
+    ensure_initial_data(db, user)
+    result = {"generated_at": datetime.now(timezone.utc).isoformat(), "mode": "simulation" if settings.simulation_mode else "cloud", "horizon_steps": 6, "items": forecasts(db, user.id), "failure_risks": risk_assessments(db, user.id)}
+    db.add(PredictionRun(owner_id=user.id, result=result))
+    db.commit()
+    return result
+
+
+@app.get("/api/anomalies")
+def get_anomalies(db: Session = Depends(get_db), user: User = Depends(current_user)):
+    ensure_initial_data(db, user)
+    return {"items": anomalies(db, user.id), "method": "isolation_forest_with_robust_fallback"}
+
+
+@app.get("/api/alerts")
+def get_alerts(db: Session = Depends(get_db), user: User = Depends(current_user)):
+    ensure_initial_data(db, user)
+    return {"items": sync_alerts(db, user.id)}
+
+
+@app.get("/api/optimization")
+def get_optimization(db: Session = Depends(get_db), user: User = Depends(current_user)):
+    ensure_initial_data(db, user)
+    return optimization(db, user.id)
+
+
+@app.post("/api/optimization/simulate")
+def simulate_optimization(db: Session = Depends(get_db), user: User = Depends(current_user)):
+    ensure_initial_data(db, user)
+    result = optimization(db, user.id)
+    db.add(OptimizationRun(owner_id=user.id, result=result))
+    db.commit()
+    return result
+
+
+async def assistant_answer(question: str, context: dict, history: list[dict]) -> str:
+    if settings.openrouter_api_key:
+        messages = [
+            {"role": "system", "content": "You are CLOUDMATE AI, a friendly cloud operations assistant. Use only the supplied account context for project-specific facts. Never invent metrics, predictions, or completed actions. Explain uncertainty. You may recommend and simulate only; never claim to execute infrastructure changes. If the context lacks a requested value, say so. Context JSON: " + str(context)},
+            *history[-8:],
+            {"role": "user", "content": question},
+        ]
+        try:
+            async with httpx.AsyncClient(timeout=30) as client:
+                response = await client.post(
+                    "https://openrouter.ai/api/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {settings.openrouter_api_key}", "Content-Type": "application/json"},
+                    json={"model": settings.openrouter_model, "messages": messages, "temperature": 0.2},
+                )
+                response.raise_for_status()
+                return response.json()["choices"][0]["message"]["content"]
+        except Exception:
+            return "I couldn't reach the configured assistant model. Your dashboard data is still available; please retry shortly."
+    from .analytics import fallback_answer
+    return fallback_answer(question, context["dashboard"], context["risks"], context["optimization"])
+
+
+@app.post("/api/chat")
+async def chat(body: ChatBody, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    ensure_initial_data(db, user)
+    history_rows = list(db.scalars(select(ChatMessage).where(ChatMessage.owner_id == user.id).order_by(ChatMessage.id.desc()).limit(12)))
+    history_rows.reverse()
+    history = [{"role": row.role, "content": row.content} for row in history_rows]
+    dashboard_data = build_dashboard(db, user.id)
+    risks = risk_assessments(db, user.id)
+    allocation = optimization(db, user.id)
+    context = {"dashboard": dashboard_data, "risks": risks, "optimization": allocation}
+    answer = await assistant_answer(body.question, context, history)
+    db.add_all([ChatMessage(owner_id=user.id, role="user", content=body.question), ChatMessage(owner_id=user.id, role="assistant", content=answer)])
+    db.commit()
+    return {"answer": answer, "mode": "openrouter" if settings.openrouter_api_key else "grounded_fallback"}
+
+
+@app.websocket("/api/ws/live")
+async def live_socket(socket: WebSocket, token: str):
+    user_id = token_user_id(token)
+    if not user_id:
+        await socket.close(code=4401)
+        return
+    await socket.accept()
+    try:
+        while True:
+            db = SessionLocal()
+            try:
+                user = db.get(User, user_id)
+                if not user:
+                    await socket.close(code=4401)
+                    return
+                payload = build_dashboard(db, user_id)
+                await socket.send_json(payload)
+            finally:
+                db.close()
+            await asyncio.sleep(max(2, settings.simulation_interval_seconds))
+    except WebSocketDisconnect:
+        return
